@@ -1,0 +1,34 @@
+# When you push a version tag (e.g. v1.0.0), this builds the two launcher downloads
+# and attaches them to a GitHub Release:
+#   PlateAnnotator-Windows.zip  and  PlateAnnotator-Mac.zip
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build launcher zips
+        run: |
+          mkdir -p dist/windows dist/mac
+          cp "launchers/Plate Annotator.bat" dist/windows/
+          cp "launchers/Plate Annotator.command" dist/mac/
+          chmod +x "dist/mac/Plate Annotator.command"   # zip keeps this, so it is double-clickable
+          (cd dist/windows && zip -X ../PlateAnnotator-Windows.zip "Plate Annotator.bat")
+          (cd dist/mac && zip -X ../PlateAnnotator-Mac.zip "Plate Annotator.command")
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/PlateAnnotator-Windows.zip
+            dist/PlateAnnotator-Mac.zip
+          generate_release_notes: true
