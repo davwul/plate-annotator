@@ -25,6 +25,9 @@ How it works
 - Font: Commit Mono, loaded from a 'fonts' folder next to this file (download from commitmono.com).
 - Values can be calculations: type 5+5 and press Enter to get 10 (also 0,5*3, 2^3, (1+2)/4).
 """
+
+## Hello test ##
+
 import ast
 import operator
 import re
