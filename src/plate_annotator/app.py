@@ -445,7 +445,7 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
         painting.text = ('Painting: ' + ' · '.join(
             f'{cond_label(i)} = {conditions[i].values[v] or "(empty)"}' for i, v in armed)
             if armed else 'Click a value on the left to start painting.')
-        showing.text = (f'Showing: {cond_label(active["i"])}  (click its "Condition" badge to show all)'
+        showing.text = (f'Showing: Condition {active["i"] + 1}  (click its "Condition" badge to show all)'
                         if active['i'] is not None else 'Showing: all conditions (grey = annotated)')
 
     # ------------------------------------------------------------ well counts
