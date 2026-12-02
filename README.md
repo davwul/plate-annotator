@@ -121,6 +121,4 @@ launchers/                     double-click launchers for Windows and Mac
 
 ## Credits
 
-- Built with [NiceGUI](https://nicegui.io) and [openpyxl](https://openpyxl.readthedocs.io).
-- Colours: the Okabe–Ito colour-blind-friendly palette.
 - Font: [Commit Mono](https://commitmono.com) by Eigil Nikolajsen, SIL Open Font License 1.1.
