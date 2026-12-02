@@ -4,26 +4,14 @@ Run:  plate-annotator          (after installing, see README.md)
       or, from a checkout:  uv run plate-annotator
 
 How it works
-- Name up to three conditions in the cards on the left (e.g. Sample, Antigen concentration, Serum dilution).
-- Add values under each condition (e.g. Donor A, 0,5, 1:50).
-- Click a value row to arm it. You can arm one value per condition at the same time.
-- Click or drag across wells to paint the armed values onto them.
-- Shift+drag paints a box. Shift+click paints a box from the last clicked well to this one.
-- Painting a well that already has all armed values removes them again (toggle).
-- Hover over a well to see its annotations in the panel next to the plate.
-- Alt+Z undo, Shift+Alt+Z redo (last 50 steps). Edit > Undo History jumps to any step.
-- File > Export to Excel (Alt+S) downloads one file with all plates: List, Plates Combined, Plates Split.
-- File > New plate (Alt+N) opens another plate in its own tab; close one with its tab's x (Alt+W).
-- Use the arrow on a condition card to collapse it to just its header, or expand it again.
-- Click a condition card to make it active: the plate shows that condition's colours.
-  Click its 'Condition N' badge again to deactivate (plate shows grey = annotated).
-- Hover a condition header or a value to preview it on the plate.
-- Right-click or Alt+click (drag) erases wells; right-click a row/column label erases the line.
-- Drag the handle next to a value to reorder values.
+- Name up to three conditions in the cards on the left and add values (Enter adds the next).
+- Select wells on the plate: click, drag a box, Shift+click (box from the last clicked well),
+  Ctrl/Cmd+click (add or remove single wells), or click a row letter / column number.
+- Right-click the selection to choose a value for it (or click a value in a card, or press 1-9).
+- Delete empties the selected wells, Esc (or clicking an empty spot) clears the selection.
+- Hover a well to see its conditions; hover a condition or value to preview it on the plate.
+- Alt+Z undo, Shift+Alt+Z redo, Edit > Undo History. File > Export to Excel (Alt+S).
 - Help > Shortcuts lists everything.
-- Moving the mouse off the plate (or clicking outside it) disarms all values.
-- Font: Commit Mono, loaded from a 'fonts' folder next to this file (download from commitmono.com).
-- Values can be calculations: type 5+5 and press Enter to get 10 (also 0,5*3, 2^3, (1+2)/4).
 """
 import ast
 import operator
@@ -38,6 +26,8 @@ from nicegui import app, ui
 ROWS = 'ABCDEFGH'
 COLS = range(1, 13)
 WELLS = [f'{r}{c}' for r in ROWS for c in COLS]
+GRID_POS = {f'{r}{c}': f'grid-row: {k + 2}; grid-column: {c + 1}'   # place in the plate grid
+            for k, r in enumerate(ROWS) for c in COLS}
 N_CONDITIONS = 3
 PLACEHOLDERS = ['e.g. Sample', '', '']   # example text shown in an empty condition name
 
@@ -56,15 +46,14 @@ LONG_RAMPS = [
     ['#CDE9F8', '#8DCDF1', '#56B4E9', '#1F6FA8', '#1B3A6B', '#4B2C83', '#6B2D8C'],   # ... -> purple
     ['#C2EDDF', '#6FD1AF', '#009E73', '#007A5C', '#005C45', '#00402F', '#002A1F'],   # ... -> deep green
 ]
-LIGHT_TINTS = ['#FDF3DC', '#E8F4FC', '#E0F5EE']   # background of an armed value row
 
-WELL_BASE = ('w-8 h-8 rounded-full border cursor-pointer transition hover:scale-110 '
+# 'plate-well' gets a thick slate-blue ring on hover (plain CSS rule, see index())
+WELL_BASE = ('plate-well rounded-full border cursor-pointer transition '
              'flex items-center justify-center overflow-hidden ')
-WELL_TEXT = 'text-[7px] leading-none text-center font-medium break-all px-0.5 pointer-events-none'
-MINI_BASE = 'w-4 h-4 rounded-full border flex items-center justify-center overflow-hidden'
-MINI_TEXT = 'text-[4px] leading-none text-center font-medium break-all pointer-events-none'
-WELL_RING = 'ring-2 ring-offset-1 ring-slate-800'   # well already has the armed value(s)
-WELL_BOX = 'outline outline-2 outline-offset-2 outline-dashed outline-slate-600'  # Shift+drag preview
+WELL_TEXT = 'well-text leading-none text-center font-medium break-all px-0.5 pointer-events-none'
+MINI_BASE = 'w-[1.15rem] h-[1.15rem] rounded-full border flex items-center justify-center overflow-hidden'
+MINI_TEXT = 'text-[0.3rem] leading-none text-center font-medium break-all pointer-events-none'
+# Box selection preview: 'box-sel' (paint, blue) / 'box-erase' (eraser, red); CSS in index()
 EMPTY_STYLE = 'background-color: #ffffff; border-color: #94a3b8'
 ANNOTATED_STYLE = 'background-color: #cbd5e1; border-color: #64748b'
 FADED_STYLE = 'background-color: #ffffff; border-color: #cbd5e1; opacity: 0.35'
@@ -288,7 +277,6 @@ def build_workbook(plates: list[dict]) -> bytes:
 class Condition:
     name: str = ''
     values: dict[int, str] = field(default_factory=dict)  # value id -> text
-    armed: int | None = None                               # armed value id
     expanded: bool = False                                 # card shows mini plate and values
 
 
@@ -316,12 +304,16 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
     # Undo history (like Blender's): a list of (label, state) and a pointer to the current state.
     history: list[tuple[str, dict[str, list]]] = []
     pos = {'i': 0}
-    stroke: dict = {'before': None, 'what': ''}
+    stroke: dict = {'before': None}
     hovered = {'well': None}                            # well shown in the info panel
-    # Painting state. 'box' = Shift was held on press; 'anchor'/'corner' span the box.
-    drag = {'active': False, 'adding': True, 'box': False, 'anchor': None, 'corner': None}
-    last = {'well': None, 'adding': True}   # last plain click, used by Shift+click
-    box_preview: set[str] = set()
+    # Selection: the wells that the next value (right-click menu, card, 1-9 keys) is applied to.
+    selected: set[str] = set()
+    anchor = {'well': None}                   # last clicked well, start of a Shift+click box
+    shown: set[str] = set()                   # wells currently highlighted (selection or drag preview)
+    # Mouse state while the left button is held on the plate
+    drag = {'active': False, 'start': None, 'from': None, 'moved': False, 'ctrl': False}
+    header_of: dict[str, ui.label] = {}       # 'r:A' / 'c:3' -> row/column label on the plate
+    overlay: dict = {}                        # the translucent box drawn while dragging
     focus = {'value_id': None, 'name': None}  # newly added value whose input should get focus
     # What the plate is previewing while hovering the panel:
     # None, ('condition', i) or ('value', i, value_id)
@@ -332,13 +324,6 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
     # ------------------------------------------------------------ helpers
     def cond_label(i: int) -> str:
         return conditions[i].name.strip() or f'Condition {i + 1}'
-
-    def armed_values() -> list[tuple[int, int]]:
-        return [(i, c.armed) for i, c in enumerate(conditions) if c.armed is not None]
-
-    def matches_armed(well: str) -> bool:
-        armed = armed_values()
-        return bool(armed) and all(annotations[well][i] == v for i, v in armed)
 
     def value_colour(i: int, vid: int) -> str:
         ids = list(conditions[i].values)
@@ -375,9 +360,8 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
             style = ANNOTATED_STYLE
         else:
             style = EMPTY_STYLE
-        ring = WELL_RING if (what is None and matches_armed(well)) else ''
-        box = WELL_BOX if well in box_preview else ''
-        cells[well].classes(replace=f'{WELL_BASE} {ring} {box}').style(replace=style)
+        box = 'box-sel' if well in shown else ''
+        cells[well].classes(replace=f'{WELL_BASE} {box}').style(replace=style + '; ' + GRID_POS[well])
         set_text(well_labels[well], text)
 
     def mini_style(i: int, well: str) -> str:
@@ -393,7 +377,7 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
     def hover(well: str | None) -> None:
         if hovered['well'] != well:
             hovered['well'] = well
-            info_panel.refresh()
+            well_details.refresh()
 
     def style_cards() -> None:
         for i, card in enumerate(cards):
@@ -416,7 +400,7 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
         was_active = active['i'] == i
         active['i'] = i
         if expand_only(i):
-            if clicked_tag == 'INPUT':        # clicked the name field: keep the cursor there
+            if clicked_tag in ('INPUT', 'TEXTAREA'):   # clicked the name field: keep the cursor there
                 focus['name'] = i
             condition_panel.refresh()
             refresh_plate()
@@ -438,12 +422,10 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
         for w in WELLS:
             restyle(w)
             restyle_minis(w)
-        info_panel.refresh()
+        stats_panel.refresh()
+        well_details.refresh()
         update_counts()
-        armed = armed_values()
-        painting.text = ('Painting: ' + ' · '.join(
-            f'{cond_label(i)} = {conditions[i].values[v] or "(empty)"}' for i, v in armed)
-            if armed else 'Click a value on the left to start painting.')
+        value_menu.refresh()
         showing.text = (f'Showing: Condition {active["i"] + 1}  (click its "Condition" badge to show all)'
                         if active['i'] is not None else 'Showing: all conditions (grey = annotated)')
 
@@ -468,18 +450,160 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
             if i in total_labels:
                 set_text(total_labels[i], f'{sum(counts.values())} of 96 wells annotated')
 
-    # ------------------------------------------------------------ painting
-    def paint(well: str) -> None:
-        for i, vid in armed_values():
-            if drag['adding']:
-                annotations[well][i] = vid
-            elif annotations[well][i] == vid:
-                annotations[well][i] = None
-        restyle(well)
-        restyle_minis(well)
-        update_counts()
-        if well == hovered['well']:
-            info_panel.refresh()
+    # ------------------------------------------------------------ selection
+    def box_wells(a: str, b: str) -> list[str]:
+        r1, r2 = sorted((ROWS.index(a[0]), ROWS.index(b[0])))
+        c1, c2 = sorted((int(a[1:]), int(b[1:])))
+        return [f'{ROWS[r]}{c}' for r in range(r1, r2 + 1) for c in range(c1, c2 + 1)]
+
+    def show(wells: set[str], box: list[str] | None = None) -> None:
+        """Highlight `wells` (and their row/column labels); `box` draws the drag rectangle."""
+        changed = shown ^ wells
+        shown.clear()
+        shown.update(wells)
+        for w in changed:
+            restyle(w)
+        on = {f'r:{w[0]}' for w in wells} | {f'c:{w[1:]}' for w in wells}
+        for key, label in header_of.items():
+            if key in on:
+                label.classes(add='box-head')
+            else:
+                label.classes(remove='box-head')
+        element = overlay['element']
+        if box and len(box) > 1:
+            rows = sorted(ROWS.index(w[0]) for w in box)
+            cols = sorted(int(w[1:]) for w in box)
+            element.style(replace=f'grid-row: {rows[0] + 2} / {rows[-1] + 3}; '
+                                  f'grid-column: {cols[0] + 1} / {cols[-1] + 2}')
+            element.classes(replace='box-overlay')
+        else:
+            element.classes(replace='box-overlay hidden')
+
+    def selection_text() -> str:
+        n = len(selected)
+        if n == 0:
+            return 'No wells selected. Click, drag, Shift+click or Ctrl+click wells to select.'
+        names = sorted(selected, key=WELLS.index)
+        listed = ', '.join(names) if n <= 6 else f'{names[0]} … {names[-1]}'
+        return (f'{n} well{"s" if n != 1 else ""} selected ({listed}). '
+                'Right-click to choose a value, or click a value on the left.')
+
+    def set_selection(wells: set[str]) -> None:
+        selected.clear()
+        selected.update(wells)
+        show(set(selected))
+        selection_label.text = selection_text()
+        value_menu.refresh()
+
+    def clear_selection() -> None:
+        anchor['well'] = None
+        if selected:
+            set_selection(set())
+
+    def drag_result(box: list[str]) -> set[str]:
+        """What the selection becomes for the current drag/click (Ctrl adds to the selection)."""
+        if not drag['ctrl']:
+            return set(box)
+        if len(box) == 1 and not drag['moved'] and box[0] in selected:
+            return selected - set(box)            # Ctrl+click a selected well: remove it
+        return selected | set(box)
+
+    def press(well: str, e) -> None:
+        button = e.args.get('button', 0)
+        if button == 2:
+            # Right-click: the menu opens by itself. Right-clicking outside the selection
+            # selects that well first (like a file manager).
+            if well not in selected:
+                anchor['well'] = well
+                set_selection({well})
+            return
+        if button != 0:
+            return
+        ctrl = bool(e.args.get('ctrlKey') or e.args.get('metaKey'))
+        start = anchor['well'] if (e.args.get('shiftKey') and anchor['well']) else well
+        drag.update(active=True, start=well, moved=False, ctrl=ctrl)
+        drag['from'] = start
+        box = box_wells(start, well)
+        show(drag_result(box))
+
+    def enter(well: str, e) -> None:
+        hover(well)
+        if not drag['active'] or not e.args['buttons'] & 1:   # left button held
+            return
+        if not drag['moved']:
+            drag['moved'] = True
+            drag['from'] = drag['start']          # a drag always starts at the pressed well
+        box = box_wells(drag['from'], well)
+        show(drag_result(box), box)
+
+    def release() -> None:
+        if not drag['active']:
+            return
+        drag['active'] = False
+        result = set(shown)
+        if drag['from'] == drag['start'] or drag['moved']:
+            anchor['well'] = drag['start']       # anchor for the next Shift+click
+        set_selection(result)
+
+    def cancel() -> None:
+        if drag['active']:                        # mouse left the plate mid-drag: undo the preview
+            drag['active'] = False
+            show(set(selected))
+        hover(None)
+
+    def select_line(wells: list[str], ctrl: bool = False) -> None:
+        """Row letter / column number: select the whole line (Ctrl adds it)."""
+        anchor['well'] = wells[0]
+        set_selection(selected | set(wells) if ctrl else set(wells))
+
+    # ------------------------------------------------------------ applying values
+    def apply_value(i: int, vid: int) -> None:
+        """Give every selected well this value of condition i."""
+        if not selected:
+            ui.notify('Select wells on the plate first.')
+            return
+        begin_change()
+        for w in selected:
+            annotations[w][i] = vid
+        end_change(f'Set {cond_label(i)} = {conditions[i].values.get(vid) or "(empty)"}')
+        if active['i'] != i:
+            activate(i)                           # show the condition that was just set
+        refresh_plate()
+
+    def apply_number(k: int) -> None:
+        """Keys 1-9: apply value number k of the active condition."""
+        i = active['i']
+        if i is None:
+            ui.notify('Click a condition card first, then press 1-9.')
+            return
+        ids = list(conditions[i].values)
+        if k <= len(ids):
+            apply_value(i, ids[k - 1])
+
+    def clear_in_selection(i: int | None = None) -> None:
+        """Remove condition i (or all conditions) from the selected wells."""
+        if not selected:
+            ui.notify('Select wells on the plate first.')
+            return
+        begin_change()
+        for w in selected:
+            if i is None:
+                annotations[w] = [None] * N_CONDITIONS
+            else:
+                annotations[w][i] = None
+        end_change('Clear all conditions' if i is None else f'Clear {cond_label(i)}')
+        refresh_plate()
+
+    def add_and_apply(i: int, text: str) -> None:
+        """'Add new value' in the right-click menu: create the value and apply it."""
+        text = (text or '').strip()
+        if not text:
+            return
+        text = calculate(text) or text
+        vid = next(_next_id)
+        conditions[i].values[vid] = text
+        condition_panel.refresh()
+        apply_value(i, vid)
 
     def clear_plate() -> None:
         begin_change()
@@ -488,45 +612,19 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
         end_change('Clear plate', where='all wells')
         refresh_plate()
 
-    def paint_line(wells: list[str], where: str) -> None:
-        """Click on a row letter or column number: paint (or erase) the whole line."""
-        if not armed_values():
-            ui.notify('Click a condition value on the left first.')
-            return
-        begin_change()
-        drag['adding'] = not all(matches_armed(w) for w in wells)   # same toggle rule as wells
-        for w in wells:
-            paint(w)
-        end_change(where=where)
-
-    def box_wells(a: str, b: str) -> list[str]:
-        r1, r2 = sorted((ROWS.index(a[0]), ROWS.index(b[0])))
-        c1, c2 = sorted((int(a[1:]), int(b[1:])))
-        return [f'{ROWS[r]}{c}' for r in range(r1, r2 + 1) for c in range(c1, c2 + 1)]
-
-    def show_box(wells: set[str]) -> None:
-        changed = box_preview ^ wells
-        box_preview.clear()
-        box_preview.update(wells)
-        for w in changed:
-            restyle(w)
-
     # ------------------------------------------------------------ undo (Alt+Z)
     def snapshot() -> dict[str, list]:
         return {w: a[:] for w, a in annotations.items()}
 
     def begin_change() -> None:
         stroke['before'] = snapshot()
-        stroke['what'] = ', '.join(f'{cond_label(i)} = {conditions[i].values[v] or "(empty)"}'
-                                   for i, v in armed_values())
 
     def end_change(label: str | None = None, where: str | None = None) -> None:
         before, stroke['before'] = stroke['before'], None
         if before is None or before == annotations:
             return
         changed = [w for w in WELLS if before[w] != annotations[w]]
-        if label is None:
-            label = f'{"Paint" if drag["adding"] else "Erase"} {stroke["what"]}'
+        label = label or 'Change'
         if where:
             label += f'  ({where})'
         else:
@@ -556,106 +654,140 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
         else:
             goto(pos['i'] + 1)
 
-    def erase(well: str) -> None:
-        """Empty a well completely (all conditions)."""
-        if any(v is not None for v in annotations[well]):
-            annotations[well] = [None] * N_CONDITIONS
-            restyle(well)
-            restyle_minis(well)
-            update_counts()
-            if well == hovered['well']:
-                info_panel.refresh()
-
-    def erase_line(wells: list[str], where: str) -> None:
-        begin_change()
-        for w in wells:
-            erase(w)
-        end_change('Erase', where=where)
-
-    def press(well: str, e) -> None:
-        if e.args.get('button') == 2 or e.args.get('altKey'):
-            # Right-click or Alt+click (and drag): eraser, no armed value needed
-            begin_change()
-            drag.update(active=True, box=False, erase=True)
-            erase(well)
-            return
-        if e.args.get('button', 0) != 0:
-            return
-        if not armed_values():
-            ui.notify('Click a condition value on the left first.')
-            return
-        begin_change()
-        if e.args.get('shiftKey'):
-            # Box mode: painted on release. Default box = last clicked well -> this well.
-            anchor = last['well'] or well
-            adding = last['adding'] if last['well'] else not matches_armed(well)
-            drag.update(active=True, box=True, anchor=anchor, corner=None, adding=adding,
-                        start=well)
-            show_box(set(box_wells(anchor, well)))
-        else:
-            drag.update(active=True, box=False, adding=not matches_armed(well))
-            last.update(well=well, adding=drag['adding'])
-            paint(well)
-
-    def enter(well: str, e) -> None:
-        hover(well)
-        if not drag['active']:
-            return
-        if drag.get('erase'):
-            if e.args['buttons'] & 3:                         # left or right button held
-                erase(well)
-            return
-        if not e.args['buttons'] & 1:                         # left mouse button held
-            return
-        if drag['box']:
-            # Mouse moved while Shift-pressing: this is a Shift+drag from the start well.
-            if drag['corner'] is None:
-                drag['adding'] = not matches_armed(drag['start'])
-            drag['corner'] = well
-            show_box(set(box_wells(drag['start'], well)))
-        else:
-            paint(well)
-
-    def release() -> None:
-        if drag['active'] and drag['box']:
-            for w in list(box_preview):
-                paint(w)
-            show_box(set())
-            if drag['corner'] is not None:   # Shift+drag: remember the start as last click
-                last.update(well=drag['start'], adding=drag['adding'])
-        label = 'Erase' if drag.get('erase') else None
-        drag.update(active=False, box=False, erase=False)
-        end_change(label)
-
-    def cancel() -> None:
-        show_box(set())
-        label = 'Erase' if drag.get('erase') else None
-        drag.update(active=False, box=False, erase=False)
-        end_change(label)
-        hover(None)
-
     # ------------------------------------------------------------ info panel
+    # Right-hand card: plate statistics at the top, the hovered well's details below.
+    PER_WELL_GREYS = ['#D3D1C7', '#888780', '#444441']   # 1, 2, all 3 conditions
+
+    def bar(fraction: float, colour: str, height: str = '0.5rem') -> None:
+        with ui.element('div').classes('w-full rounded-full overflow-hidden bg-slate-100') \
+                .style(f'height: {height}'):
+            ui.element('div').classes('h-full').style(f'width: {fraction * 100:.1f}%; background: {colour}')
+
     @ui.refreshable
-    def info_panel() -> None:
-        well = hovered['well']
-        with ui.card().classes('w-72 min-h-[330px] gap-4 p-6'):
-            if well is None:
-                ui.label('Hover over a well to see its conditions.').classes('text-slate-400')
-                return
-            ui.label(well).classes('text-5xl font-bold font-mono text-slate-800')
-            for i, vid in enumerate(annotations[well]):
+    def stats_panel() -> None:
+        filled = [w for w in WELLS if any(v is not None for v in annotations[w])]
+        per_well = [sum(v is not None for v in annotations[w]) for w in filled]
+        by_number = [per_well.count(k) for k in (1, 2, 3)]
+        per_condition = [sum(annotations[w][i] is not None for w in WELLS) for i in range(N_CONDITIONS)]
+
+        ui.label('Filled wells').classes('text-xs text-slate-500')
+        with ui.row().classes('items-baseline gap-1.5 -mt-3'):
+            ui.label(str(len(filled))).classes('text-3xl font-semibold text-slate-800')
+            ui.label('/ 96').classes('text-sm text-slate-500')
+        with ui.element('div').classes('w-full -mt-2'):
+            bar(len(filled) / 96, '#64748b')
+
+        ui.label('Conditions per well').classes('text-xs text-slate-500')
+        with ui.row().classes('w-full h-[0.9rem] rounded-full overflow-hidden bg-slate-100 gap-0 no-wrap -mt-2'):
+            for n, colour in zip(by_number, PER_WELL_GREYS):
+                if n:
+                    ui.element('div').classes('h-full').style(f'width: {n / 96 * 100:.1f}%; background: {colour}')
+        with ui.column().classes('w-full gap-0.5 -mt-2'):
+            for label, n, colour in zip(['1 condition', '2 conditions', 'All 3'], by_number, PER_WELL_GREYS):
+                with ui.row().classes('w-full items-center gap-2 text-xs text-slate-600 no-wrap'):
+                    ui.element('div').classes('w-2.5 h-2.5 rounded-full shrink-0').style(f'background: {colour}')
+                    ui.label(label).classes('flex-grow')
+                    ui.label(str(n))
+
+        ui.label('Per condition').classes('text-xs text-slate-500')
+        with ui.column().classes('w-full gap-1 -mt-2'):
+            for i, n in enumerate(per_condition):
                 name = conditions[i].name.strip()
-                with ui.column().classes('gap-0.5 w-full'):
-                    ui.label(f'Condition {i + 1}' + (f' · {name}' if name else '')) \
-                        .classes('text-sm font-semibold') \
-                        .style(f'color: {BASE_COLOURS[i]}')
-                    with ui.row().classes('items-center gap-2'):
-                        if vid is None:
-                            ui.label('—').classes('text-lg text-slate-400')
-                        else:
+                with ui.row().classes('w-full items-center gap-2 text-xs text-slate-600 no-wrap') \
+                        .tooltip(f'Condition {i + 1}' + (f' · {name}' if name else '')):
+                    ui.element('div').classes('w-2.5 h-2.5 rounded-full shrink-0') \
+                        .style(f'background: {BASE_COLOURS[i]}')
+                    with ui.element('div').classes('flex-grow'):
+                        bar(n / 96, BASE_COLOURS[i])
+                    ui.label(str(n)).classes('w-6 text-right')
+
+    @ui.refreshable
+    def well_details() -> None:
+        well = hovered['well']
+        if well is None:
+            ui.label('Hover over a well to see its details').classes('text-xs text-slate-400')
+            return
+        ui.label(well).classes('text-4xl font-bold font-mono text-slate-800')
+        for i, vid in enumerate(annotations[well]):
+            name = conditions[i].name.strip()
+            with ui.column().classes('gap-0.5 w-full'):
+                ui.label(f'Condition {i + 1}' + (f' · {name}' if name else '')) \
+                    .classes('text-sm font-semibold') \
+                    .style(f'color: {BASE_COLOURS[i]}')
+                with ui.row().classes('items-center gap-2'):
+                    if vid is None:
+                        ui.label('—').classes('text-lg text-slate-400')
+                    else:
+                        ui.element('div').classes('w-4 h-4 rounded-full border shrink-0') \
+                            .style(coloured(i, vid))
+                        ui.label(conditions[i].values[vid] or '(empty)').classes('text-lg')
+
+    def info_panel() -> None:
+        with ui.card().classes('w-[20rem] min-h-[22rem] gap-4 p-6'):
+            stats_panel()
+            ui.separator()
+            with ui.column().classes('w-full gap-3'):
+                well_details()
+
+    # ------------------------------------------------------------ right-click menu
+    menu_ref: dict = {}
+
+    def from_menu(action) -> None:
+        """Close the right-click menu first, then run the action (which refreshes the menu)."""
+        menu_ref['menu'].close()
+        action()
+
+    @ui.refreshable
+    def value_menu() -> None:
+        """Content of the right-click menu: values to apply to the selected wells."""
+        n = len(selected)
+        with ui.column().classes('gap-0 py-1 w-full'):
+            if n == 0:
+                ui.label('Select wells first (click or drag on the plate).') \
+                    .classes('px-4 py-2 text-slate-400 text-sm')
+                return
+            ui.label(f'{n} well{"s" if n != 1 else ""} selected') \
+                .classes('px-4 pt-1 pb-1 text-xs text-slate-400')
+            # The active condition, or all conditions when none is active
+            shown_conditions = [active['i']] if active['i'] is not None else list(range(N_CONDITIONS))
+            for i in shown_conditions:
+                cond, base = conditions[i], BASE_COLOURS[i]
+                ui.separator().props('dark')
+                with ui.row().classes('items-center gap-2 px-4 pt-2 pb-1 no-wrap'):
+                    ui.element('div').classes('w-2.5 h-2.5 rounded-full shrink-0') \
+                        .style(f'background-color: {base}')
+                    ui.label(f'Condition {i + 1}' + (f' · {cond.name.strip()}' if cond.name.strip() else '')) \
+                        .classes('text-sm font-semibold').style(f'color: {base}')
+                for k, (vid, text) in enumerate(cond.values.items(), 1):
+                    everywhere = all(annotations[w][i] == vid for w in selected)
+                    with ui.menu_item(on_click=lambda i=i, vid=vid: from_menu(lambda: apply_value(i, vid)),
+                                      auto_close=False).classes('min-h-0 py-1.5'):
+                        with ui.row().classes('w-full items-center no-wrap gap-3'):
                             ui.element('div').classes('w-4 h-4 rounded-full border shrink-0') \
                                 .style(coloured(i, vid))
-                            ui.label(conditions[i].values[vid] or '(empty)').classes('text-lg')
+                            ui.label(text or '(empty)').classes('flex-grow')
+                            if everywhere:
+                                ui.icon('check').classes('text-sky-300 ml-auto')
+                            if active['i'] == i and k <= 9:
+                                ui.label(str(k)).classes('text-xs text-slate-500 ml-auto pl-4')
+                # New value, typed right here and applied straight away
+                new_value = ui.input(placeholder='+ Add new value…') \
+                    .props('dense dark borderless').classes('px-4 text-sm')
+                new_value.on('keydown.enter', lambda i=i, inp=new_value:
+                             from_menu(lambda: add_and_apply(i, inp.value)))
+                if active['i'] == i:
+                    with ui.menu_item(on_click=lambda i=i: from_menu(lambda: clear_in_selection(i)),
+                                      auto_close=False).classes('min-h-0 py-1.5'):
+                        with ui.row().classes('w-full items-center no-wrap gap-3'):
+                            ui.icon('backspace').classes('text-slate-400')
+                            ui.label(f'Clear Condition {i + 1}').classes('flex-grow')
+            ui.separator().props('dark')
+            with ui.menu_item(on_click=lambda: from_menu(lambda: clear_in_selection(None)),
+                              auto_close=False).classes('min-h-0 py-1.5'):
+                with ui.row().classes('w-full items-center no-wrap gap-3'):
+                    ui.icon('layers_clear').classes('text-slate-400')
+                    ui.label('Clear all conditions').classes('flex-grow')
+                    ui.label('Delete').classes('text-xs text-slate-500')
 
     # ------------------------------------------------------------ condition editing
     def set_name(cond: Condition, name: str) -> None:
@@ -686,8 +818,6 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
         i = conditions.index(cond)
         del cond.values[vid]
         preview['what'] = None
-        if cond.armed == vid:
-            cond.armed = None
         for snap in [annotations, *(state for _, state in history)]:   # value no longer exists
             for w in WELLS:
                 if snap[w][i] == vid:
@@ -714,29 +844,16 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
         condition_panel.refresh()
         refresh_plate()
 
-    def arm(cond: Condition, vid: int) -> None:
-        active['i'] = conditions.index(cond)
-        if cond.armed != vid:
-            cond.armed = vid
-            condition_panel.refresh()
-        else:
-            style_cards()
-        refresh_plate()
-
-    def toggle_arm(cond: Condition, vid: int) -> None:
-        active['i'] = conditions.index(cond)
-        cond.armed = None if cond.armed == vid else vid
+    def name_enter(cond: Condition) -> None:
+        """Enter in a condition name: open the card and start a new value to type in."""
+        i = conditions.index(cond)
+        active['i'] = i
+        expand_only(i)
+        vid = next(_next_id)
+        cond.values[vid] = ''
+        focus['value_id'] = vid
         condition_panel.refresh()
         refresh_plate()
-
-    def reset_selection() -> None:
-        """Disarm all values and forget the Shift+click anchor."""
-        last.update(well=None)
-        if armed_values():
-            for c in conditions:
-                c.armed = None
-            condition_panel.refresh()
-            refresh_plate()
 
     def toggle_expanded(cond: Condition) -> None:
         if cond.expanded:
@@ -754,8 +871,8 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
         count_labels.clear()
         total_labels.clear()
         for i, cond in enumerate(conditions):
-            base, light = BASE_COLOURS[i], LIGHT_TINTS[i]
-            card = ui.card().classes('w-80 gap-1 cursor-pointer transition-shadow relative')
+            base = BASE_COLOURS[i]
+            card = ui.card().classes('w-[23rem] gap-1 cursor-pointer transition-shadow relative')
             # Click anywhere on the card to show and expand it. The JS part stops the click from
             # reaching the page (which would reset the selection) and reports what was clicked.
             card.on('click', lambda e, i=i: activate(i, e.args),
@@ -764,7 +881,7 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
             with card:
                 if cond.expanded:
                     # Mini plate: only this condition, in its colours
-                    with ui.grid(columns=12).classes('gap-1 self-start p-2 mb-1 rounded-lg bg-slate-50 '
+                    with ui.grid(columns=12).classes('gap-1 self-center p-2 mb-1 rounded-lg bg-slate-50 '
                                                      'border border-slate-200'):
                         for w in WELLS:
                             with ui.element('div').classes(MINI_BASE).style(mini_style(i, w)) as dot:
@@ -780,7 +897,7 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
                     .tooltip('Collapse' if cond.expanded else 'Expand')
                 with ui.row().classes('w-full items-center no-wrap gap-1'
                                       + ('' if cond.expanded else ' pr-7')):
-                    pill = ui.row().classes('flex-grow items-stretch no-wrap gap-0 rounded-full '
+                    pill = ui.row().classes('flex-grow items-stretch no-wrap gap-0 rounded-[1.6rem] '
                                             'overflow-hidden border-2 transition hover:shadow-md') \
                         .style(f'border-color: {base}')
                     pill.on('mouseenter', lambda i=i: set_preview(('condition', i)))
@@ -792,21 +909,24 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
                                 .on('click.stop', lambda i=i: toggle_active(i)):
                             ui.tooltip('Click to show on / hide from the plate')
                         ui.icon('chevron_right').classes('self-center').style(f'color: {base}')
-                        ui.input(value=cond.name, placeholder=PLACEHOLDERS[i],
-                                 on_change=lambda e, cond=cond: set_name(cond, e.value)) \
-                            .props('dense borderless' + (' autofocus' if focus.get('name') == i else '')) \
-                            .classes('flex-grow pr-4 font-semibold')
+                        # A growing text area: long names wrap onto a new line instead of being cut off.
+                        # Enter doesn't add a line break; it starts a new value instead.
+                        ui.textarea(value=cond.name, placeholder=PLACEHOLDERS[i],
+                                    on_change=lambda e, cond=cond: set_name(cond, e.value)) \
+                            .props('dense borderless autogrow rows=1'
+                                   + (' autofocus' if focus.get('name') == i else '')) \
+                            .classes('flex-grow pr-4 font-semibold condition-name') \
+                            .on('keydown.enter', lambda cond=cond: name_enter(cond),
+                                js_handler='(e) => { e.preventDefault(); emit(); }')
                 if not cond.expanded:
                     continue
                 counts = value_counts(i)
                 for vid, text in cond.values.items():
-                    is_armed = cond.armed == vid
-                    row = ui.row().classes(
-                        'w-full items-center gap-1 rounded-lg px-1 cursor-pointer no-wrap border-l-4 '
-                        + ('' if is_armed else 'border-transparent hover:bg-slate-100'))
-                    if is_armed:
-                        row.style(f'background-color: {light}; border-color: {base}')
-                    row.on('click', lambda cond=cond, vid=vid: arm(cond, vid))
+                    # Click the row (not the text) to apply this value to the selected wells
+                    row = ui.row().classes('w-full items-center gap-1 rounded-lg px-1 cursor-pointer '
+                                           'no-wrap hover:bg-slate-100') \
+                        .tooltip('Click to apply to the selected wells')
+                    row.on('click', lambda i=i, vid=vid: apply_value(i, vid))
                     row.on('mouseenter', lambda i=i, vid=vid: set_preview(('value', i, vid)))
                     row.on('mouseleave', lambda: set_preview(None))
                     # Drop target for reordering (highlight while a value is dragged over it)
@@ -823,15 +943,14 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
                                 js_handler='(e) => { e.dataTransfer.effectAllowed = "move"; '
                                            'e.dataTransfer.setData("text/plain", ""); emit(); }') \
                             .tooltip('Drag to reorder')
-                        ui.button(icon='radio_button_checked' if is_armed else 'radio_button_unchecked') \
-                            .props('flat round dense size=sm color=grey-8') \
-                            .on('click.stop', lambda cond=cond, vid=vid: toggle_arm(cond, vid))
                         ui.element('div').classes('w-4 h-4 rounded-full border shrink-0') \
                             .style(f'background-color: {value_colour(i, vid)}; border-color: {base}')
                         value_input = ui.input(value=text, placeholder='value',
                                                on_change=lambda e, cond=cond, vid=vid:
                                                set_value_text(cond, vid, e.value)) \
                             .props('dense borderless').classes('flex-grow')
+                        # Clicking into the text edits it (doesn't apply the value)
+                        value_input.on('click', js_handler='(e) => e.stopPropagation()')
                         # Enter: calculate (5+5 -> 10), then start the next value. Leaving the field
                         # also calculates.
                         value_input.on('keydown.enter', lambda cond=cond, vid=vid:
@@ -854,9 +973,9 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
         style_cards()
 
     # ------------------------------------------------------------ layout
-    # Clicking anywhere outside the plate and the condition cards resets the selection.
+    # Clicking an empty spot (outside the plate and the cards) clears the selection;
+    # that click handler sits on the whole page area, see index().
     root = ui.column().classes('w-full min-h-[calc(100vh-60px)] p-4 gap-4 items-center')
-    root.on('click', lambda: reset_selection())
     with root:
         # Editable plate name
         ui.input(value=plate_info['name'], placeholder='Plate name',
@@ -865,7 +984,8 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
             .classes('w-[32rem] rounded-lg hover:bg-slate-100 focus-within:bg-slate-100') \
             .on('click.stop', lambda: None)   # editing the name doesn't reset the selection
 
-        with ui.row().classes('items-start gap-6 no-wrap'):
+        # Cards on the left, plate in the middle, info panel on the right, using the full width
+        with ui.row().classes('w-full max-w-[120rem] items-start justify-between gap-8 no-wrap px-4'):
             # Left: the three condition cards, stacked
             with ui.column().classes('gap-3'):
                 condition_panel()
@@ -875,45 +995,59 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
                 plate = ui.element('div').classes(
                     'p-4 rounded-2xl bg-slate-100 border border-slate-300 select-none')
                 plate.on('mouseup', release)
-                plate.on('mouseleave', lambda: (cancel(), reset_selection()))   # leaving disarms
-                plate.on('click.stop', lambda: None)   # clicks on the plate don't reset
+                plate.on('mouseleave', cancel)
+                plate.on('click.stop', lambda: None)   # clicks on the plate don't clear the selection
+                with plate:
+                    # Right-click menu: choose a value for the selected wells
+                    with ui.context_menu().props('dark').classes(MENU_CLASSES) as context:
+                        value_menu()
+                    menu_ref['menu'] = context
                 with plate, ui.grid(columns=13).classes('gap-1.5 items-center justify-items-center'):
-                    ui.label('')
-                    header = ('text-xs font-mono text-slate-500 px-1.5 py-0.5 rounded cursor-pointer '
+                    ui.label('').style('grid-row: 1; grid-column: 1')
+                    header = ('text-sm font-mono text-slate-500 px-1.5 py-0.5 rounded cursor-pointer '
                               'hover:bg-slate-300 hover:text-slate-900')
 
                     def line_header(label: ui.label, wells: list[str], where: str) -> None:
-                        """Row/column label: click paints the line, Alt+click or right-click erases it."""
-                        label.classes(header).tooltip(f'Paint {where} (right-click: erase)')
-                        label.on('click', lambda e: erase_line(wells, where) if e.args.get('altKey')
-                                 else paint_line(wells, where), ['altKey'])
-                        label.on('contextmenu', lambda: erase_line(wells, where),
-                                 js_handler='(e) => { e.preventDefault(); emit(); }')
+                        """Row/column label: click selects the line (Ctrl+click adds it)."""
+                        label.classes(header).tooltip(f'Select {where} (Ctrl+click: add)')
+                        label.on('click', lambda e: select_line(wells, bool(e.args.get('ctrlKey')
+                                                                            or e.args.get('metaKey'))),
+                                 ['ctrlKey', 'metaKey'])
+                        # Right-click a label: select the line (unless it's already selected); menu opens
+                        label.on('mousedown', lambda e: select_line(wells)
+                                 if e.args.get('button') == 2 and not set(wells) <= selected else None,
+                                 ['button'])
+                    # Every item has an explicit grid position, so the selection box can be
+                    # laid over the wells in the same grid.
                     for c in COLS:
-                        line_header(ui.label(str(c)), [f'{r}{c}' for r in ROWS], f'column {c}')
-                    for r in ROWS:
-                        line_header(ui.label(r), [f'{r}{c}' for c in COLS], f'row {r}')
+                        header_of[f'c:{c}'] = ui.label(str(c)).style(f'grid-row: 1; grid-column: {c + 1}')
+                        line_header(header_of[f'c:{c}'], [f'{r}{c}' for r in ROWS], f'column {c}')
+                    for k, r in enumerate(ROWS):
+                        header_of[f'r:{r}'] = ui.label(r).style(f'grid-row: {k + 2}; grid-column: 1')
+                        line_header(header_of[f'r:{r}'], [f'{r}{c}' for c in COLS], f'row {r}')
                         for c in COLS:
                             well = f'{r}{c}'
-                            with ui.element('div').classes(WELL_BASE).style(EMPTY_STYLE) as cell:
+                            with ui.element('div').classes(WELL_BASE) \
+                                    .style(EMPTY_STYLE + '; ' + GRID_POS[well]) as cell:
                                 well_labels[well] = ui.label('').classes(WELL_TEXT)
                             cell.on('mousedown', lambda e, well=well: press(well, e),
-                                    ['shiftKey', 'altKey', 'button'])
-                            cell.on('contextmenu', js_handler='(e) => e.preventDefault()')  # no browser menu
+                                    ['shiftKey', 'ctrlKey', 'metaKey', 'button'])
                             cell.on('mouseenter', lambda e, well=well: enter(well, e), ['buttons'])
                             cells[well] = cell
+                    overlay['element'] = ui.element('div').classes('box-overlay hidden')
                 showing = ui.label().classes('text-sm font-semibold text-slate-700')
-                painting = ui.label().classes('text-sm text-slate-600')
+                selection_label = ui.label(selection_text()) \
+                    .classes('text-sm text-slate-600 max-w-[36rem]')
                 with ui.row().classes('gap-4 text-xs text-slate-500'):
-                    for cls, style, text in [('', EMPTY_STYLE, 'Empty'), ('', ANNOTATED_STYLE, 'Annotated'),
-                                             (WELL_RING, EMPTY_STYLE, 'Has the armed value(s)')]:
+                    for style, text in [(EMPTY_STYLE, 'Empty'), (ANNOTATED_STYLE, 'Annotated'),
+                                        (EMPTY_STYLE + '; box-shadow: 0 0 0 2px #0ea5e9', 'Selected')]:
                         with ui.row().classes('items-center gap-1.5'):
-                            ui.element('div').classes(f'w-3 h-3 rounded-full border {cls}').style(style)
+                            ui.element('div').classes('w-3 h-3 rounded-full border').style(style)
                             ui.label(text)
-                ui.label('Click a row letter or column number to paint the whole line. '
-                         'Shift+drag or Shift+click to fill a box. '
-                         'Hover a condition or value on the left to preview it.') \
-                    .classes('text-xs text-slate-500 max-w-[520px]')
+                ui.label('Drag for a box, Shift+click to extend, Ctrl+click to add single wells, '
+                         'or click a row letter or column number. Delete empties the selection, '
+                         'Esc clears it. Hover a condition or value on the left to preview it.') \
+                    .classes('text-xs text-slate-500 max-w-[36rem]')
 
             info_panel()
 
@@ -921,6 +1055,9 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
     refresh_plate()
     return {
         'undo': undo, 'redo': redo, 'goto': goto, 'clear': clear_plate,
+        'clear_selection': clear_selection,
+        'delete_selection': lambda: clear_in_selection(None) if selected else None,
+        'apply_number': apply_number,
         'history': lambda: ([label for label, _ in history], pos['i']),
         'name': lambda: plate_info['name'],
         'export': lambda: {
@@ -991,6 +1128,16 @@ def index() -> None:
     ui.add_css('.drop-target { box-shadow: inset 0 3px 0 #0ea5e9; }')
     # Canvas: white with a faint grey dot grid (like a design tool)
     ui.add_css('''
+        /* Everything is sized in rem, so this one line scales the whole app with the screen:
+           16 px on a laptop, up to 22 px on a large monitor. */
+        html { font-size: clamp(16px, 1.05vw, 22px); }
+        body { font-size: 0.875rem; }
+        .q-field, .q-item, .q-tab__label, .q-btn { font-size: inherit; }
+        /* Plate wells grow with the screen width: 40 px on a laptop, ~75 px on a large monitor */
+        :root { --well: clamp(2.5rem, 2.9vw, 6rem); }
+        .plate-well { width: var(--well); height: var(--well); }
+        .well-text { font-size: calc(var(--well) * 0.2); }
+        .condition-name textarea { line-height: 1.3; padding-top: 0.55rem; padding-bottom: 0.55rem; }
         body {
             background-color: #ffffff;
             background-image: radial-gradient(circle, #d5dbe5 1.2px, transparent 1.5px);
@@ -998,6 +1145,17 @@ def index() -> None:
             background-attachment: fixed;
         }
         .q-tab-panels, .q-tab-panel { background: transparent !important; }
+        .plate-well:hover { box-shadow: 0 0 0 3px #5b6b8a !important; }
+        .plate-well.box-sel { box-shadow: 0 0 0 3px #0ea5e9 !important;
+            background-image: linear-gradient(rgba(14,165,233,.30), rgba(14,165,233,.30)); }
+        .plate-well.box-erase { box-shadow: 0 0 0 3px #ef4444 !important;
+            background-image: linear-gradient(rgba(239,68,68,.25), rgba(239,68,68,.25)); }
+        .box-overlay { position: relative; z-index: 5; pointer-events: none;
+            align-self: stretch; justify-self: stretch; margin: -5px; border-radius: 10px;
+            border: 2px solid #0ea5e9; background: rgba(14,165,233,.12); }
+        .box-overlay.erase { border-color: #ef4444; background: rgba(239,68,68,.10); }
+        .box-head { background: #e0f2fe !important; color: #0369a1 !important; font-weight: 700; }
+        .box-head-erase { background: #fee2e2 !important; color: #b91c1c !important; font-weight: 700; }
     ''')
     ui.query('.nicegui-content').classes('p-0 gap-0')
     editors: dict[str, dict] = {}                 # tab key -> editor actions
@@ -1009,20 +1167,25 @@ def index() -> None:
         return editors.get(tabs.value)
 
     HELP = [
-        ('Painting', [
-            ('Click a value', 'Arm it for painting (one value per condition can be armed)'),
-            ('Click ◉ next to an armed value', 'Disarm it'),
-            ('Click / drag over wells', 'Paint the armed value(s)'),
-            ('Click a well that already has them', 'Remove the armed value(s) from it'),
-            ('Shift + drag', 'Paint a box'),
-            ('Shift + click', 'Paint a box from the last clicked well to this one'),
-            ('Click a row letter or column number', 'Paint the whole row or column'),
-            ('Right-click or Alt + click (and drag)', 'Eraser: empty wells completely'),
-            ('Right-click a row letter or column number', 'Erase the whole row or column'),
-            ('Move the mouse off the plate', 'Disarm all values'),
+        ('Selecting wells', [
+            ('Click a well', 'Select it'),
+            ('Drag across wells', 'Select a box'),
+            ('Shift + click', 'Select a box from the last clicked well to this one'),
+            ('Ctrl + click  (Cmd on Mac)', 'Add a well to the selection, or remove it'),
+            ('Click a row letter or column number', 'Select the whole row or column (Ctrl adds it)'),
+            ('Esc  or  click an empty spot', 'Clear the selection'),
+        ]),
+        ('Giving the selection a value', [
+            ('Right-click the selection', 'Menu with the values of the active condition (or all)'),
+            ('Click a value in the menu', 'Apply it to all selected wells (✓ = they all have it)'),
+            ('"+ Add new value…" in the menu', 'Type a new value, Enter applies it straight away'),
+            ('Click a value row in a card', 'Apply it to the selected wells (click the text to edit it)'),
+            ('1 – 9', 'Apply value 1–9 of the active condition'),
+            ('Delete', 'Empty the selected wells (all conditions)'),
         ]),
         ('Conditions and values', [
             ('Click a condition card', 'Show it on the plate and expand it'),
+            ('Enter in a condition name', 'Open the card and start a new value'),
             ('Click the "Condition N" badge', 'Switch between this condition and the grey overview'),
             ('Arrow in the card corner', 'Collapse / expand the card'),
             ('Hover a condition or value', 'Preview it on the plate'),
@@ -1137,7 +1300,11 @@ def index() -> None:
             .tooltip('New plate (Alt+N)')
         ui.space()
 
-    panels = ui.tab_panels(tabs).props('animated=false keep-alive').classes('w-full')
+    panels = ui.tab_panels(tabs).props('animated=false keep-alive').classes('w-full flex-grow')
+    # A click on empty page space clears the selection of the open plate (clicks on the plate,
+    # the cards and the title don't get here)
+    panels.on('click', lambda: current() and current()['clear_selection']())
+    ui.query('.nicegui-content').classes('min-h-screen')
 
     # ------------------------------------------------------------ plates
     def add_plate(source: str | None = None) -> None:
@@ -1198,9 +1365,21 @@ def index() -> None:
 
     # ------------------------------------------------------------ shortcuts
     def on_key(e) -> None:
-        if not (e.action.keydown and e.modifiers.alt):
+        # (Keys typed into text fields never reach this handler.)
+        if not e.action.keydown:
             return
         editor = current()
+        if not e.modifiers.alt:
+            if not editor or e.modifiers.ctrl or e.modifiers.meta:
+                return
+            code = str(e.key.code)
+            if e.key == 'Escape':
+                editor['clear_selection']()
+            elif e.key in ('Delete', 'Backspace'):
+                editor['delete_selection']()
+            elif code[:-1] in ('Digit', 'Numpad') and code[-1:].isdigit() and code[-1] != '0':
+                editor['apply_number'](int(code[-1]))
+            return
         if e.key == 'KeyZ' and editor:
             editor['redo']() if e.modifiers.shift else editor['undo']()
         elif e.key == 'KeyN':
