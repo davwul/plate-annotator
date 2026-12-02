@@ -1,8 +1,8 @@
 # Plate Annotator
 
-Annotate 96-well plates with up to three conditions (for example *Sample*, *Antigen concentration* and *Serum dilution*), see each condition in colour, and export all plates to one Excel file.
+Annotate 96-well plates with up to three conditions (for example *Sample*, *Antigen concentration* and *Serum dilution*), see each condition in unique colours and plates for a visual overview. Export everything to a ready-to-go formatted Excel file to print out for the lab.
 
-The app runs in your web browser, but **only on your own computer**: nothing is uploaded anywhere.
+The app runs in your web browser!
 
 ![Plate Annotator](docs/screenshot.png)
 
