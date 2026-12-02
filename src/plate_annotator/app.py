@@ -865,6 +865,10 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
 
     @ui.refreshable
     def condition_panel() -> None:
+        # The cards are re-drawn, so the element under the mouse is replaced and never reports
+        # 'mouse left'. End any hover preview now, otherwise the plate stays in preview mode.
+        if preview['what'] is not None and cells:
+            set_preview(None)
         cards.clear()
         mini_cells.clear()
         mini_labels.clear()
@@ -992,8 +996,8 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
 
             # Right: the plate, then the info panel for the hovered well
             with ui.column().classes('gap-2'):
-                plate = ui.element('div').classes(
-                    'p-4 rounded-2xl bg-slate-100 border border-slate-300 select-none')
+                # Looks like a real plate: outer edge, raised skirt, inner deck, cut corner at A1
+                plate = ui.element('div').classes('plate-outer select-none')
                 plate.on('mouseup', release)
                 plate.on('mouseleave', cancel)
                 plate.on('click.stop', lambda: None)   # clicks on the plate don't clear the selection
@@ -1002,7 +1006,10 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
                     with ui.context_menu().props('dark').classes(MENU_CLASSES) as context:
                         value_menu()
                     menu_ref['menu'] = context
-                with plate, ui.grid(columns=13).classes('gap-1.5 items-center justify-items-center'):
+                with plate, ui.element('div').classes('plate-skirt'), \
+                        ui.element('div').classes('plate-deck-edge'), \
+                        ui.element('div').classes('plate-deck'), \
+                        ui.grid(columns=13).classes('gap-2 items-center justify-items-center'):
                     ui.label('').style('grid-row: 1; grid-column: 1')
                     header = ('text-sm font-mono text-slate-500 px-1.5 py-0.5 rounded cursor-pointer '
                               'hover:bg-slate-300 hover:text-slate-900')
@@ -1145,6 +1152,18 @@ def index() -> None:
             background-attachment: fixed;
         }
         .q-tab-panels, .q-tab-panel { background: transparent !important; }
+        /* Real-plate look: outer edge > raised skirt > deck edge > deck, each with the A1 corner cut
+           (border-radius rounds the other corners, clip-path cuts the top-left one) */
+        .plate-outer { background: #94a3b8; padding: 1px; border-radius: 1.15rem;
+            clip-path: polygon(1.6rem 0, 100% 0, 100% 100%, 0 100%, 0 1.6rem); }
+        .plate-skirt { background: #e2e8f0; padding: 0.5rem; border-radius: 1.1rem;
+            clip-path: polygon(1.55rem 0, 100% 0, 100% 100%, 0 100%, 0 1.55rem); }
+        .plate-deck-edge { background: #cbd5e1; padding: 1px; border-radius: 0.8rem;
+            clip-path: polygon(1.27rem 0, 100% 0, 100% 100%, 0 100%, 0 1.27rem); }
+        .plate-deck { background: #f1f5f9; padding: 0.9rem; border-radius: 0.75rem;
+            clip-path: polygon(1.22rem 0, 100% 0, 100% 100%, 0 100%, 0 1.22rem); }
+        /* Each well sits in a raised rim; hover and selection rings replace the rim */
+        .plate-well { box-shadow: 0 0 0 3px #e2e8f0, 0 0 0 3.8px #cbd5e1; }
         .plate-well:hover { box-shadow: 0 0 0 3px #5b6b8a !important; }
         .plate-well.box-sel { box-shadow: 0 0 0 3px #0ea5e9 !important;
             background-image: linear-gradient(rgba(14,165,233,.30), rgba(14,165,233,.30)); }
