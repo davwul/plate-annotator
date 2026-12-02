@@ -873,7 +873,7 @@ def plate_editor(default_name: str, on_rename, initial: dict | None = None) -> d
             # Right: the plate, then the info panel for the hovered well
             with ui.column().classes('gap-2'):
                 plate = ui.element('div').classes(
-                    'p-4 rounded-2xl bg-white border border-slate-300 shadow-sm select-none')
+                    'p-4 rounded-2xl bg-slate-100 border border-slate-300 select-none')
                 plate.on('mouseup', release)
                 plate.on('mouseleave', lambda: (cancel(), reset_selection()))   # leaving disarms
                 plate.on('click.stop', lambda: None)   # clicks on the plate don't reset
@@ -989,10 +989,10 @@ def index() -> None:
     """Blender-style top bar (File / Edit menus + plate tabs) over one layouter per plate."""
     ui.add_css(font_css())
     ui.add_css('.drop-target { box-shadow: inset 0 3px 0 #0ea5e9; }')
-    # Canvas: very light blue-grey with a faint dot grid (like a design tool)
+    # Canvas: white with a faint grey dot grid (like a design tool)
     ui.add_css('''
         body {
-            background-color: #f5f7fb;
+            background-color: #ffffff;
             background-image: radial-gradient(circle, #d5dbe5 1.2px, transparent 1.5px);
             background-size: 24px 24px;
             background-attachment: fixed;
